@@ -30,6 +30,28 @@
 // harness rejects a sell whose quote exceeds it). No clock, environment,
 // randomness, or network reads: decisions use batch slots and events only.
 
+// Why the pullback band is 8-15% (dipMax 0.92, dipMin 0.85):
+// The e1 version bought the peak print itself (dipMax 1.0) and graded
+// +40.28 SOL dev. Requiring price at or under 92% of peak, while still
+// at or over 85% of peak, was the one axis that beat e1 on every
+// failed-tx key in the e2 tournament. The neighbourhood matters:
+// dipMax 0.91/0.92/0.93 sim means were +51.41/+53.05/+51.66 against
+// e1 at +46.81, while 0.90 fell to +45.27 and 0.94 to +44.41. That
+// shape is a plateau around 0.92, not a spike on one lucky print.
+// The economics: a coin up 120%+ over 200 slots that has already
+// given back 8-15% has shown both violent demand and a first wave
+// of sellers absorbed without breaking the move. Buying the exact
+// peak pays the top tick of that first wave and eats the pullback
+// at full seed size. Waiting for a deeper dip (under 85% of peak)
+// flips the signal: the event study showed coins under 0.5x peak
+// keep falling (-7.6% forward 200 slots), so a deep dip on a
+// pump.fun curve is usually the start of the dump, not a discount.
+// The band is deliberately narrow. Most batches no coin qualifies,
+// and that is fine: 37 coins traded in the dev grade, 37 round
+// trips, and the guardrail only asks for 20. Entries are scarce
+// because the signal is scarce; loosening the band to trade more
+// was tested through the breadth lane and graded worse per coin.
+
 import type { BotState, Batch, OrderInput } from './vendor/makefun-bot.ts';
 
 export interface Params {
@@ -89,6 +111,58 @@ export interface Params {
   entryDdStop: number; // 9 = off
 }
 
+// Parameter notes from the e2 tournament (values below are the
+// shipped point; this block only records why each one sits there):
+//
+// addMaxMult 1.65: pyramid adds stop once price is over 1.65x the
+// average cost price. e1 allowed adds up to 1.8x. Tightening to
+// 1.65 on the dipMax base graded better, because late adds at 1.7x+
+// average cost buy the most expensive tranches of a move that has
+// already paid, and those tranches are the ones underwater when
+// the trail exit fires. The tier targets still let a proven runner
+// reach 180% of equity in cost, but only while adds stay cheap
+// relative to what the position already paid on average.
+//
+// trailDrop 0.25, armed at peak mark 1.8x: e1 trailed 18% under
+// peak price and the e1 neighbourhood showed trail 0.15/0.20 at
+// +43.10/+35.93 sim, so 0.18 looked locally good. On the dipMax
+// base, 0.25 graded better: entries now start 8-15% under peak,
+// so the position needs more room before a normal second pullback
+// reads as a reversal. Arming only at 1.8x peak mark keeps the
+// trail from strangling seeds that have not proven anything; the
+// 0.68x hard stop covers those.
+//
+// skim: above a 1.8x mark, sell 30% whenever the mark is 10% over
+// cost, at most every 10 slots. Skim is cash recycling, not an
+// exit. Banked rungs at 2x/3x/5x/8x take 40% each; skim takes
+// smaller pieces between rungs so cash comes back for the next
+// seed while a stub keeps riding. Skim-heavy plateau harvesting
+// lost at every rate in the first tournament, which is why skim
+// only arms after the mark has already doubled-ish, never on a
+// flat seed.
+//
+// brake: cost targets scale to 0.4x past 20% equity drawdown and
+// 0.2x past 32%. The brake shrinks new risk; it does not force
+// exits, because the drawdown trough in dev was a mark plunge on
+// open positions, and selling into that plunge locks the loss the
+// trail exit would have avoided on the rebound. An entry stop
+// past 18-25% drawdown was tested: drawdown fell to 0.23-0.27 but
+// PnL collapsed to about +5 SOL and only 12-13 coins round-tripped,
+// breaking the 20-coin guardrail. entryDdStop therefore stays off
+// (9) and the brake only sizes down.
+//
+// Drawdown 0.385 accepted: the guardrail is max drawdown at most
+// 50%, so 0.385 leaves 0.115 of margin on the dev grade. Worst-key
+// sim drawdown was 0.431, still inside. Chasing a 35% drawdown
+// target cost far more PnL than it bought safety, per the entry
+// stop test above. The paid cutoff being fought is +33.05 SOL at
+// rank 10; this entry graded +55.19 dev, a +22.14 gap. Giving
+// back tens of SOL of PnL to shave drawdown from 0.385 to 0.35
+// trades away the gap that pays for no guardrail benefit, since
+// 0.385 and 0.35 both pass the same 50% line. The risk that
+// matters is a fresh 6h final with no violent runner, and a
+// tighter brake does not fix that window; it only makes the good
+// window pay less.
 export const DEFAULT_PARAMS: Params = {
   rMin: 4, rMax: 60, minTrades: 25, minBuyers: 15, minBuyShare: 0.5,
   flowMin: 0.8, flowHalfLife: 250, maxAge: 3000, launchMultMin: 1,
@@ -226,6 +300,14 @@ export function createStrategy(p: Params) {
       return base > 0 ? price / base - 1 : -9;
     };
 
+    // Marked equity values each position at its sell quote, the
+    // SOL the curve would actually pay for the full token amount
+    // after the 1.25% curve fee, not at spot price times tokens.
+    // Spot marking overstates a big position on a thin curve and
+    // would let tier targets size off money that is not there.
+    // peakEquity never resets inside a run, so drawdown is
+    // measured from the best marked equity the run reached; that
+    // is the same peak the 50% guardrail measures from.
     let equity = Number(state.cash) / SOL;
     for (const [mint, h] of state.positions) equity += sellQuote(mint, h.token_amount);
     if (equity > peakEquity) peakEquity = equity;
@@ -270,6 +352,18 @@ export function createStrategy(p: Params) {
     };
 
     // --- held positions: exits, banks, skim, pyramid adds
+    // Order inside this loop is deliberate. Exits run first so a
+    // position that hit its stop never also banks or adds in the
+    // same batch. Banks run before skim so a rung crossing takes
+    // the larger 40% piece instead of a 30% skim in the same slot.
+    // Adds run last and read the cash left after any sell queued
+    // above, so a banked rung can fund its own next tranche.
+    // peakMarkMult only ratchets up: tier unlocks and the trail
+    // arm latch on the best mark seen, not the current one, so a
+    // pullback does not un-prove a runner that already doubled.
+    // The flow exit needs both decayed flow under -8 and price
+    // under 85% of peak; flow alone dips on every quiet batch and
+    // would shake out positions that are merely pausing.
     for (const [mint, h] of state.positions) {
       const m = getInfo(mint, slot);
       const c = state.curves.get(mint);
@@ -339,6 +433,25 @@ export function createStrategy(p: Params) {
     }
 
     // --- entries from this batch, strongest flow first
+    // Candidates come only from mints that traded in this batch.
+    // A coin that qualified three batches ago and went quiet is
+    // stale: the pullback band and the 200-slot return were true
+    // then, and re-checking them now would still pass on old
+    // history while the live flow that justified entry is gone.
+    // Score is decayed flow times sqrt(reserve): flow ranks demand,
+    // reserve ranks how much size the 1%-of-reserve buy cap lets
+    // through per batch. A violent coin on a 4 SOL reserve can
+    // only take 0.04 SOL a batch, so it cannot reach seed target
+    // before the move ends; sqrt keeps reserve as a tiebreak
+    // without letting a big sleepy reserve outrank live flow.
+    // Breadth-lane candidates score -1 and sort last. They exist
+    // to reach 24 round-tripped coins against the 20-coin
+    // guardrail, seeded at 2% of equity, and they never take a
+    // slot a real momentum candidate wanted in the same batch.
+    // Re-entry waits 400 slots after an exit on the same mint:
+    // a coin that just stopped us out and bounces is the same
+    // knife with a new print, and the cooldown forces the next
+    // entry to be a fresh setup, not a revenge trade.
     const seen = new Set<string>();
     const candidates: { mint: string; score: number }[] = [];
     for (const mint of batchMints) {

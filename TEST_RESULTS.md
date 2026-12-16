@@ -165,3 +165,70 @@ Distance: +55.19 dev is +22.14 SOL over the +33.05 paid-10 cutoff and
 +6.89 over rank 8 (+48.3), still 29.4 under rank 5 (+84.6) — predicted
 dev rank roughly 6–8. Final is a fresh 6h window; same runner-dependence
 caveat as e1 applies.
+
+## Risk analysis: the fresh 6h final
+
+Dev is a 24h window. The final is a fresh 6h window, roughly a
+quarter of the dev window's length, on coins this bot has never
+seen. Nothing about +55.19 dev transfers as a number. What
+transfers is the shape, and the shape has three specific ways to
+lose the paid places in 6h.
+
+First, runner supply. Dev gains were concentrated: 3 coins made
+52% of the gains, and without them net PnL is +22.77 SOL over
+24h. In a 6h window the bot needs at least one coin that goes up
+120%+ over 200 slots, pulls back 8-15%, then keeps running long
+enough for tier adds to build cost toward 90-180% of equity. If
+the final window has no such coin, seeds at 25% of equity bleed
+through 0.68x stops and 350-slot time stops, the brake shrinks
+later seeds, and the result lands small positive to negative.
+Every safer variant tested graded under +8 SOL dev, so there is
+no version of this bot that both survives a quiet window and
+reaches a +33.05-class cutoff in a loud one. The variance is the
+entry fee for the cutoff.
+
+Second, fill mechanics at size. Buys are capped at 1% of real
+reserve per batch with 2-slot latency. On a 20 SOL reserve that
+is 0.2 SOL a batch, so reaching even the 25% seed target on a
+grown equity takes many batches while price moves. Adds stop at
+1.65x average cost, so a coin that gaps straight through that
+level gets a seed and no pyramid, and the bank rungs harvest a
+small position. Dev had 69 rejected and 23 failed orders out of
+1,075 fills; a final window with thinner reserves raises that
+rate and shrinks effective size below what the tier table asks
+for. Fees already took 4.30 SOL curve plus 0.12 SOL tx on dev,
+and at 2x fees dev PnL falls to +46.77, still over the cutoff,
+so fees alone do not break the entry. Rejected size on the one
+runner that matters could.
+
+Third, drawdown timing. Dev max drawdown was 0.385 against a 50%
+guardrail, worst sim key 0.431. The trough was a mark plunge on
+open positions, not realized losses, and the brake only shrinks
+new cost targets; it does not cut open positions. In 6h, a
+plunge early, before any banked rung, marks equity down while
+five seeds sit open, and if two of those coins then hit their
+0.68x stops the marked drawdown can approach the guardrail
+before the brake has anything to shrink. The margin is 0.115 on
+the dev grade and 0.069 on the worst sim key. That is the
+thinnest number in this entry, thinner than the +22.14 SOL PnL
+gap, and it is why the brake strengths (0.4x past 20%, 0.2x past
+32%) were raised in e2 even though drawdown stayed at 0.385:
+the brake protects the guardrail in the bad ordering, not the
+average one.
+
+What would change the call: a final window where violent
+momentum stops continuing. The whole entry rests on the dev
+event study bucket where coins up over 100% in 200 slots
+averaged +12.3% over the next 200, and over 300% averaged
++64.1%. If the fresh window's regime flips that bucket negative,
+dipMax pullback entries are just slower falling knives and no
+parameter in this file fixes it. That regime risk cannot be
+hedged inside one entry; it is priced by the +22.14 dev gap over
+cutoff and the 6 of 8 sim keys won head-to-head against e1.
+
+Predicted final outcome, stated as a range because a point
+estimate would be invented: paid places if one or two violent
+runners repeat and get pyramided, mid-field small positive or
+negative if the window is quiet, guardrail breach only in the
+early-plunge ordering above. Dev rank prediction stays 6-8
+against the +33.05 paid-10 cutoff.
